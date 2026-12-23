@@ -36,6 +36,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import android.view.WindowManager
@@ -57,6 +58,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -1598,6 +1600,13 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             // WebView 默认会把这种混合内容拦掉，导致本地解析永远走不到。
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             allowFileAccess = false
+            // 让 WebView 按网页的 viewport meta（width=device-width）布局。
+            // useWideViewPort=true 才会解析 meta viewport；overview 关掉，避免 WebView
+            // 自作主张把内容缩放去「填满宽度」导致整体被放大（与 Chrome 不一致）。
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            // 固定文字缩放 100%，不受系统字体大小影响。
+            textZoom = 100
             userAgentString = "$userAgentString FloatShell/$VERSION"
         }
         CookieManager.getInstance().setAcceptCookie(true)
@@ -1657,6 +1666,72 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
                         .putBoolean("launch_in_progress", false)
                         .putLong("last_successful_page_at", System.currentTimeMillis())
                         .apply()
+                    // 保留壳的移动端全屏观感，并在运行时压制 Netlify「Powered by」角标。
+                    view.evaluateJavascript(
+                        """
+                        (function(){
+                          try{
+                            var de=document.documentElement;
+                            var id='__shell_mobile_fullscreen';
+                            if(!document.getElementById(id)){
+                              var st=document.createElement('style'); st.id=id;
+                              st.textContent=`
+    :root{--phone-screen-width:100vw !important;--phone-screen-height:100lvh !important;}
+    html,body{overflow:hidden !important;width:100% !important;height:100lvh !important;background:var(--c-page-body-bg) !important;}
+    .app-root{width:100vw !important;height:100lvh !important;padding:0 !important;display:flex !important;justify-content:flex-start !important;align-items:flex-start !important;overflow:hidden !important;background:var(--c-page-body-bg) !important;}
+    .app-root.splash-root{width:100vw !important;height:100lvh !important;margin:0 !important;padding:0 !important;display:flex !important;align-items:flex-start !important;justify-content:flex-start !important;overflow:hidden !important;background:var(--c-page-body-bg) !important;}
+    .phone-shell-wrap{--phone-case-padding:0px !important;--phone-case-border-size:0px !important;--phone-frame-size:0px !important;--phone-screen-radius:0px !important;--phone-frame-radius:0px !important;--phone-case-radius:0px !important;width:var(--phone-screen-width) !important;margin-inline:0 !important;margin-top:0 !important;gap:0 !important;transform:none !important;transform-origin:top left !important;}
+    .splash-shell-wrap{width:var(--phone-screen-width) !important;transform:none !important;transform-origin:top left !important;}
+    .phone-shell-wrap .phone-case,.splash-shell-wrap .phone-case{padding:0 !important;border:0 !important;background:transparent !important;box-shadow:none !important;width:var(--phone-screen-width) !important;}
+    .phone-shell-wrap .phone-case::before,.phone-shell-wrap .phone-case::after,.splash-shell-wrap .phone-case::before,.splash-shell-wrap .phone-case::after{display:none !important;}
+    .phone-shell-wrap .phone-frame,.splash-shell-wrap .phone-frame{padding:0 !important;background:transparent !important;box-shadow:none !important;width:var(--phone-screen-width) !important;}
+    .phone-shell-wrap .phone-frame::before,.phone-shell-wrap .phone-frame::after,.splash-shell-wrap .phone-frame::before,.splash-shell-wrap .phone-frame::after{display:none !important;}
+    .phone-shell{width:var(--phone-screen-width) !important;height:var(--phone-screen-height) !important;border-radius:0 !important;}
+    a[href*="netlify.com"]{display:none !important;}
+    [id^="nl-"]{display:none !important;}
+    `;
+                              (document.head||de).appendChild(st);
+                            }
+                            function fit(){
+                              try{
+                                var iw=window.innerWidth, ih=window.innerHeight;
+                                var sw=Math.max(de.scrollWidth, document.body?document.body.scrollWidth:0);
+                                var sh=Math.max(de.scrollHeight, document.body?document.body.scrollHeight:0);
+                                var z=Math.min(1, iw/(sw||iw), ih/(sh||ih));
+                                if (z < 0.92) de.style.zoom=String(Math.floor(z*1000)/1000); else de.style.zoom='';
+                              }catch(e){}
+                            }
+                            function hideBadge(){
+                              try{
+                                var nl=document.querySelectorAll('[id^="nl-"]');
+                                for(var j=0;j<nl.length;j++){ nl[j].style.setProperty('display','none','important'); }
+                                var nodes=document.querySelectorAll('a,span,div,iframe');
+                                for(var i=0;i<nodes.length;i++){
+                                  var el=nodes[i]; var hit=false;
+                                  if(el.tagName==='IFRAME'){ try{hit=/netlify/i.test(el.src||'');}catch(e){} }
+                                  else if(el.children.length<=3 && (el.textContent||'').trim().length<=40 && /powered\s*by\s*netlify/i.test((el.textContent||'').trim())) hit=true;
+                                  else if(el.tagName==='A' && /netlify\.com/i.test(el.getAttribute('href')||'')) hit=true;
+                                  if(hit){
+                                    var target=el, t=el;
+                                    for(var k=0;k<5 && t && t!==document.body;k++){
+                                      var cs=window.getComputedStyle(t);
+                                      if(cs.position==='fixed'||cs.position==='absolute'||t.tagName==='A'){ target=t; break; }
+                                      t=t.parentElement;
+                                    }
+                                    target.style.setProperty('display','none','important');
+                                  }
+                                }
+                              }catch(e){}
+                            }
+                            fit(); setTimeout(fit,700);
+                            window.addEventListener('resize', function(){ setTimeout(fit,250); });
+                            hideBadge(); setTimeout(hideBadge,600); setTimeout(hideBadge,1500); setTimeout(hideBadge,3000); setTimeout(hideBadge,6000); setTimeout(hideBadge,10000); setTimeout(hideBadge,20000);
+                            (function(){ var n=0; var iv=setInterval(function(){ hideBadge(); if(++n>60){ clearInterval(iv); } }, 500); })();
+                          }catch(e){}
+                        })();
+                        """.trimIndent(),
+                        null
+                    )
                 }
             }
 
@@ -1681,6 +1756,15 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
                 recordWebViewCrash(reason, detailText)
                 showNativeRecoveryScreen("网页进程异常退出", detailText)
                 return true
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // 屏蔽 Netlify HUD 脚本：它在运行时注入「Powered by Netlify」角标（shadow DOM，CSS 摸不到），
+                // 直接让该脚本请求返回空内容，从源头去掉角标。
+                if (request.url.toString().contains("/.netlify/scripts/hud")) {
+                    return WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
